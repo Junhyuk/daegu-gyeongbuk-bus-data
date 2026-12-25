@@ -1,0 +1,79 @@
+name: Daegu and Gyeongbuk static catalogs
+"on":
+  schedule:
+    - cron: '0 6 * * 2,5' # Tuesday and Friday at 15:00 KST
+  workflow_dispatch:
+    inputs:
+      mode:
+        type: choice
+        description: Verify offline, collect without writing, publish, or adopt the first release
+        default: offline
+        options: [offline, smoke, publish, adopt]
+      tag:
+        type: string
+        description: Existing public release tag (adopt only)
+        required: false
+
+permissions: {}
+concurrency:
+  group: daegu-gyeongbuk-catalog
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    if: github.repository == 'Junhyuk/daegu-gyeongbuk-bus-data' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Verify offline
+        run: python3 -B -m unittest -v
+
+  smoke:
+    needs: verify
+    if: inputs.mode == 'smoke'
+    runs-on: macos-15
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: '3.13'
+      - name: Collect and validate without publishing
+        env:
+          TAGO_SERVICE_KEY: ${{ secrets.TAGO_SERVICE_KEY }}
+        run: python3 -B delivery.py smoke "$RUNNER_TEMP/candidate"
+
+  publish:
+    needs: verify
+    if: github.event_name == 'schedule' || inputs.mode == 'publish' || inputs.mode == 'adopt'
+    runs-on: ${{ inputs.mode == 'adopt' && 'ubuntu-24.04' || 'macos-15' }}
+    timeout-minutes: 120
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: '3.13'
+      - name: Collect cities not yet verified for this slot
+        if: inputs.mode != 'adopt'
+        env:
+          TAGO_SERVICE_KEY: ${{ secrets.TAGO_SERVICE_KEY }}
+        run: python3 -B delivery.py collect "$RUNNER_TEMP/candidate"
+      - name: Verify assets and commit the pointer
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CATALOG_MODE: ${{ inputs.mode || 'publish' }}
+          RELEASE_TAG: ${{ inputs.tag }}
+        run: python3 -B delivery.py "$CATALOG_MODE" "$RUNNER_TEMP/candidate"
