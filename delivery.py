@@ -13,7 +13,7 @@ from tempfile import TemporaryDirectory
 
 from catalog import (CITIES, MAX_BYTES, compare, manifest, read_manifest, read_snapshot,
                      serialize, tag, with_stops, write_snapshot)
-from tago import Client, ProviderError, collect
+from tago import Client, ProviderError, collect, probe
 
 ROOT = Path(__file__).resolve().parent
 REPO = "Junhyuk/daegu-gyeongbuk-bus-data"
@@ -253,12 +253,31 @@ def publish(mode, previous, folder):
     return bool(failed) or (folder / "incomplete").exists()
 
 
+def probe_all(key):
+    failed = False
+    with closing(Client(key, max_retries=0)) as client:
+        for city in CITIES:
+            try:
+                probe(city, client)
+                report(f"{city} roster sample verified")
+            except Exception as exc:
+                failed = True
+                category = error_name(exc)
+                report(f"{city} sample failed ({category})")
+                if category in STOP_ERRORS:
+                    break
+        report(f"Sample requests {client.requests}, retries {client.retries}")
+    return int(failed)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode", choices=("collect", "publish", "adopt", "smoke"))
+    parser.add_argument("mode", choices=("collect", "publish", "adopt", "smoke", "probe"))
     parser.add_argument("folder", type=Path)
     args = parser.parse_args()
     key = os.environ.pop("TAGO_SERVICE_KEY", "").strip()
+    if args.mode == "probe":
+        return probe_all(key)
     previous = read_manifest(ROOT / "latest.json")
     if args.mode in ("collect", "smoke"):
         scheduled = os.getenv("GITHUB_EVENT_NAME") == "schedule"

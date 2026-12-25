@@ -67,3 +67,18 @@ class TransportTests(unittest.TestCase):
             with self.assertRaises(tago.ProviderError):
                 client(tago.ROUTES)
             self.assertEqual(client.send.call_count, 1)
+
+    def test_probe_one_row_per_city_and_zero_retries(self):
+        client = tago.Client("unit-test", sleep=Mock(), max_retries=0)
+        for city, (code, prefix, _) in tago.CITIES.items():
+            body = response([dict(routeid=prefix + "1", routeno="1")], count=15)
+            body["numOfRows"] = 1
+            client.send = Mock(return_value=(200, None, dict(header={"resultCode": "00"}, body=body)))
+            tago.probe(city, client)
+            self.assertEqual(client.city_code, code)
+            client.send.assert_called_once_with(tago.ROUTES, {"pageNo": 1, "numOfRows": 1})
+        self.assertEqual(client.requests, 9)
+        client.send = Mock(return_value=(503, None, None))
+        with self.assertRaisesRegex(tago.ProviderError, "HTTPUnavailable"):
+            tago.probe("pohang", client)
+        self.assertEqual(client.send.call_count, 1)

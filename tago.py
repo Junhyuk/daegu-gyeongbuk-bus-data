@@ -38,11 +38,12 @@ def retry_after(value, now):
 
 
 class Client:
-    def __init__(self, key, *, clock=time.monotonic, sleep=time.sleep):
+    def __init__(self, key, *, clock=time.monotonic, sleep=time.sleep, max_retries=MAX_RETRIES):
         if not key:
             raise ProviderError("MissingKey")
         self.key = key
         self.city_code = None
+        self.max_retries = max_retries
         self.clock, self.sleep = clock, sleep
         self.ready = 0
         self.requests = self.retries = 0
@@ -118,7 +119,7 @@ class Client:
                     else:
                         raise ProviderError("TAGORejected")
             self.close()
-            if attempt >= len(waits) or self.retries >= MAX_RETRIES:
+            if attempt >= len(waits) or self.retries >= self.max_retries:
                 raise ProviderError(reason)
             self.retries += 1
             self.ready = self.clock() + waits[attempt]
@@ -237,3 +238,14 @@ def collect(city, client):
         raise ProviderError("UsePohangRelease")
     client.city_code = CITIES[city][0]
     return assemble(city, pages(client, ROUTES), lambda rid: pages(client, STOPS, routeId=rid))
+
+
+def probe(city, client):
+    """One roster sample. Never follows pagination or fetches stops."""
+    client.city_code, prefix, _ = CITIES[city]
+    body = client(ROUTES, pageNo=1, numOfRows=1)
+    rows = items(body)
+    if (integer(body, "pageNo") != 1 or integer(body, "numOfRows") != 1
+            or integer(body, "totalCount") < 1 or len(rows) != 1
+            or not route(rows[0]).id.startswith(prefix)):
+        raise ProviderError("InvalidSample")

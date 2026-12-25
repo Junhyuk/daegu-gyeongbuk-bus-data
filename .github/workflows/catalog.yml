@@ -8,7 +8,7 @@ name: Daegu and Gyeongbuk static catalogs
         type: choice
         description: Verify offline, collect without writing, publish, or adopt the first release
         default: offline
-        options: [offline, smoke, publish, adopt]
+        options: [offline, probe, smoke, publish, adopt]
       tag:
         type: string
         description: Existing public release tag (adopt only)
@@ -35,7 +35,7 @@ jobs:
 
   smoke:
     needs: verify
-    if: inputs.mode == 'smoke'
+    if: inputs.mode == 'smoke' || inputs.mode == 'probe'
     runs-on: macos-15
     timeout-minutes: 90
     permissions:
@@ -47,10 +47,11 @@ jobs:
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
         with:
           python-version: '3.13'
-      - name: Collect and validate without publishing
+      - name: Sample or collect without publishing
         env:
+          CATALOG_MODE: ${{ inputs.mode }}
           TAGO_SERVICE_KEY: ${{ secrets.TAGO_SERVICE_KEY }}
-        run: python3 -B delivery.py smoke "$RUNNER_TEMP/candidate"
+        run: python3 -B delivery.py "$CATALOG_MODE" "$RUNNER_TEMP/candidate"
 
   publish:
     needs: verify
