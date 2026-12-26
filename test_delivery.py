@@ -132,3 +132,23 @@ class ReleaseTests(unittest.TestCase):
                 delivery.prepare(self.candidate, "unit-test", {}, self.epoch)
             collect.assert_called_once()
         self.assertFalse((self.candidate / "latest.json").exists())
+
+    def test_smoke_reports_failed_stage_without_exposing_route_or_secret(self):
+        roster = dict(pageNo=1, numOfRows=300, totalCount=1,
+                      items=dict(item=[dict(routeid="DGB-private", routeno="1")]))
+        responses = [(200, None, dict(header={"resultCode": "00"}, body=roster))]
+        responses += [(200, None, dict(header={"resultCode": "99"}))] * 6
+        responses += [(403, None, None)]
+        client = delivery.Client("private-key", sleep=lambda _: None)
+        with patch.object(delivery, "Client", return_value=client), patch.object(
+                client, "send", side_effect=responses), patch.object(
+                delivery, "import_pohang", return_value=fixture("pohang")):
+            with self.assertRaises(delivery.IncompleteCollection):
+                delivery.prepare(self.candidate, "private-key", {}, self.epoch)
+        logs = [call.args[0] for call in delivery.report.call_args_list]
+        self.assertIn("daegu failed (TAGO99)", logs)
+        self.assertIn("daegu stage=stops route_index=1 page=1", logs)
+        self.assertIn("daegu requests=7 retries=5", logs)
+        self.assertIn("gumi failed (HTTPRejected)", logs)
+        self.assertNotIn("private", " ".join(logs))
+        self.assertFalse((self.candidate / "latest.json").exists())

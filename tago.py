@@ -16,8 +16,9 @@ STOPS = "getRouteAcctoThrghSttnList"
 MAX_REQUESTS = 3500
 PAGE_SIZE = 300
 MAX_PAGES = 20
-MAX_RETRIES = 32
+MAX_RETRIES_PER_CITY = 64
 TRANSIENT_WAITS = (2, 8, 25, 60)
+TAGO99_WAITS = (1, 2, 5, 15, 60)
 
 
 class ProviderError(Exception):
@@ -38,7 +39,7 @@ def retry_after(value, now):
 
 
 class Client:
-    def __init__(self, key, *, clock=time.monotonic, sleep=time.sleep, max_retries=MAX_RETRIES):
+    def __init__(self, key, *, clock=time.monotonic, sleep=time.sleep, max_retries=MAX_RETRIES_PER_CITY):
         if not key:
             raise ProviderError("MissingKey")
         self.key = key
@@ -47,6 +48,10 @@ class Client:
         self.clock, self.sleep = clock, sleep
         self.ready = 0
         self.requests = self.retries = 0
+        self.retries_by_city = {}
+        self.stage = "initial"
+        self.page = 0
+        self.route_index = 0
         self.connection = None
 
     def close(self):
@@ -77,7 +82,10 @@ class Client:
         return 200, None, obj.get("response")
 
     def __call__(self, endpoint, **params):
-        for attempt in range(5):
+        self.stage = "roster" if endpoint == ROUTES else "stops"
+        self.page = params.get("pageNo", 1)
+        attempt = 0
+        while True:
             if self.requests >= MAX_REQUESTS:
                 raise ProviderError("BudgetExceeded")
             self.sleep(max(0, self.ready - self.clock()))
@@ -109,7 +117,7 @@ class Client:
                             raise ProviderError("InvalidBody")
                         return body
                     if code in ("99", 99):
-                        reason, waits = "TAGO99", (1, 2, 15, 60)
+                        reason, waits = "TAGO99", TAGO99_WAITS
                     elif code == "04":
                         reason, waits = "TAGO04", (1, 2)
                     elif code in ("22", 22):
@@ -119,10 +127,15 @@ class Client:
                     else:
                         raise ProviderError("TAGORejected")
             self.close()
-            if attempt >= len(waits) or self.retries >= self.max_retries:
+            used = self.retries_by_city.get(self.city_code, 0)
+            if attempt >= len(waits) or used >= self.max_retries:
                 raise ProviderError(reason)
+            if self.requests >= MAX_REQUESTS:
+                raise ProviderError("BudgetExceeded")
+            self.retries_by_city[self.city_code] = used + 1
             self.retries += 1
             self.ready = self.clock() + waits[attempt]
+            attempt += 1
 
 
 def field(row, name):
@@ -237,7 +250,13 @@ def collect(city, client):
     if city == "pohang":
         raise ProviderError("UsePohangRelease")
     client.city_code = CITIES[city][0]
-    return assemble(city, pages(client, ROUTES), lambda rid: pages(client, STOPS, routeId=rid))
+    client.route_index = 0
+
+    def fetch_stops(rid):
+        client.route_index += 1
+        return pages(client, STOPS, routeId=rid)
+
+    return assemble(city, pages(client, ROUTES), fetch_stops)
 
 
 def probe(city, client):
@@ -249,3 +268,18 @@ def probe(city, client):
             or integer(body, "totalCount") < 1 or len(rows) != 1
             or not route(rows[0]).id.startswith(prefix)):
         raise ProviderError("InvalidSample")
+    return route(rows[0]).id
+
+
+def sample(city, client):
+    """Check one route and its first stop page, without building a candidate."""
+    client.route_index = 0
+    rid = probe(city, client)
+    client.route_index = 1
+    body = client(STOPS, pageNo=1, numOfRows=PAGE_SIZE, routeId=rid)
+    count = integer(body, "totalCount")
+    rows = items(body)
+    if (integer(body, "pageNo") != 1 or integer(body, "numOfRows") != PAGE_SIZE
+            or not 0 < count <= PAGE_SIZE * MAX_PAGES or len(rows) != min(count, PAGE_SIZE)):
+        raise ProviderError("InvalidStopSample")
+    return len(stops(rid, rows))

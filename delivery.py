@@ -13,7 +13,7 @@ from tempfile import TemporaryDirectory
 
 from catalog import (CITIES, MAX_BYTES, compare, manifest, read_manifest, read_snapshot,
                      serialize, tag, with_stops, write_snapshot)
-from tago import Client, ProviderError, collect, probe
+from tago import Client, ProviderError, collect, probe, sample
 
 ROOT = Path(__file__).resolve().parent
 REPO = "Junhyuk/daegu-gyeongbuk-bus-data"
@@ -24,6 +24,10 @@ NOTES = """국토교통부 정류장 위치정보와 버스노선정보를 가�
 [버스노선정보](https://www.data.go.kr/data/15098529/openapi.do)"""
 STOP_ERRORS = {"BudgetExceeded", "DailyLimit", "RateLimit", "PortalRejected", "TAGORejected",
                "HTTPRejected", "TLS", "MissingKey", "UnexpectedResponse"}
+
+
+class IncompleteCollection(ValueError):
+    """A smoke run or first publication cannot reuse an earlier snapshot."""
 
 
 def report(message):
@@ -90,8 +94,11 @@ def prepare(folder, key, previous, epoch, *, scheduled=False):
                 report(f"{city} skipped after shared transport failure")
                 continue
             report(f"{city} collecting")
+            before, retried = client.requests, client.retries
+            stage = "upstream" if city == "pohang" else "provider"
             try:
                 data = import_pohang(epoch, wait=scheduled) if city == "pohang" else collect(city, client)
+                stage = "snapshot"
                 path = folder / f"{city}.sqlite"
                 entry = write_snapshot(folder, city, data, epoch)
                 if key.encode() in path.read_bytes():
@@ -105,10 +112,16 @@ def prepare(folder, key, previous, epoch, *, scheduled=False):
                 category = error_name(exc)
                 failed.append(city)
                 report(f"{city} failed ({category})")
+                if stage == "provider":
+                    stage = f"{client.stage} route_index={client.route_index} page={client.page}"
+                report(f"{city} stage={stage}")
                 stopped = category in STOP_ERRORS
+            finally:
+                report(f"{city} requests={client.requests - before} retries={client.retries - retried}")
         report(f"Requests {client.requests}, retries {client.retries}")
     if failed and not previous:
-        raise ValueError("first publication requires all cities")
+        report("Incomplete collection: " + ", ".join(failed))
+        raise IncompleteCollection("first publication or smoke requires all cities")
     (folder / "latest.json").write_bytes(manifest(entries))
     return failed
 
@@ -253,17 +266,22 @@ def publish(mode, previous, folder):
     return bool(failed) or (folder / "incomplete").exists()
 
 
-def probe_all(key):
+def probe_all(key, *, include_stops=False):
     failed = False
-    with closing(Client(key, max_retries=0)) as client:
+    with closing(Client(key, max_retries=2 if include_stops else 0)) as client:
         for city in CITIES:
             try:
-                probe(city, client)
-                report(f"{city} roster sample verified")
+                if include_stops:
+                    count = sample(city, client)
+                    report(f"{city} stop sample verified rows={count}")
+                else:
+                    probe(city, client)
+                    report(f"{city} roster sample verified")
             except Exception as exc:
                 failed = True
                 category = error_name(exc)
                 report(f"{city} sample failed ({category})")
+                report(f"{city} stage={client.stage} page={client.page}")
                 if category in STOP_ERRORS:
                     break
         report(f"Sample requests {client.requests}, retries {client.retries}")
@@ -272,12 +290,12 @@ def probe_all(key):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode", choices=("collect", "publish", "adopt", "smoke", "probe"))
+    parser.add_argument("mode", choices=("collect", "publish", "adopt", "smoke", "probe", "sample"))
     parser.add_argument("folder", type=Path)
     args = parser.parse_args()
     key = os.environ.pop("TAGO_SERVICE_KEY", "").strip()
-    if args.mode == "probe":
-        return probe_all(key)
+    if args.mode in ("probe", "sample"):
+        return probe_all(key, include_stops=args.mode == "sample")
     previous = read_manifest(ROOT / "latest.json")
     if args.mode in ("collect", "smoke"):
         scheduled = os.getenv("GITHUB_EVENT_NAME") == "schedule"

@@ -8,7 +8,7 @@ name: Daegu and Gyeongbuk static catalogs
         type: choice
         description: Verify offline, collect without writing, publish, or adopt the first release
         default: offline
-        options: [offline, probe, smoke, publish, adopt]
+        options: [offline, probe, sample, smoke, publish, adopt]
       tag:
         type: string
         description: Existing public release tag (adopt only)
@@ -35,7 +35,7 @@ jobs:
 
   smoke:
     needs: verify
-    if: inputs.mode == 'smoke' || inputs.mode == 'probe'
+    if: inputs.mode == 'smoke' || inputs.mode == 'probe' || inputs.mode == 'sample'
     runs-on: macos-15
     timeout-minutes: 90
     permissions:
