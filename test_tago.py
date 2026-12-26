@@ -10,6 +10,78 @@ def response(items, count=None, page=1):
 
 
 class TransportTests(unittest.TestCase):
+    def test_deferred_stop_page_preserves_earlier_pages_and_other_routes(self):
+        client = tago.Client("test", sleep=Mock())
+        roster = [dict(routeid=f"GMB{i}", routeno=str(i)) for i in (1, 2)]
+        rows = [dict(nodeid="GMB1", nodenm="역", nodeord=n) for n in range(1, 302)]
+
+        def ok(body):
+            return 200, None, dict(header={"resultCode": "00"}, body=body)
+
+        client.send = Mock(side_effect=[
+            ok(response(roster)), ok(response(rows[:300], 301)),
+            *[(200, None, dict(header={"resultCode": "99"}))] * 6,
+            ok(response(rows[:1])), ok(response(rows[300:], 301, 2)),
+        ])
+        result = tago.collect("gumi", client)
+        self.assertEqual([s.sequence for s in result.occurrences["GMB1"]], list(range(1, 302)))
+        self.assertEqual(len(result.occurrences["GMB2"]), 1)
+        self.assertEqual([(p["routeId"], p["pageNo"]) for _, p in
+                          (c.args for c in client.send.call_args_list[1:])],
+                         [("GMB1", 1)] + [("GMB1", 2)] * 6 + [("GMB2", 1), ("GMB1", 2)])
+        self.assertEqual((client.requests, client.retries), (10, 6))
+
+    def test_deferred_retry_cannot_exceed_city_or_shared_budget(self):
+        for retries, cap, expected in [(5, 3500, "TAGO99"), (64, 7, "BudgetExceeded")]:
+            client = tago.Client("test", sleep=Mock(), max_retries=retries)
+            roster = response([dict(routeid="GMB1", routeno="1")])
+            client.send = Mock(side_effect=[
+                (200, None, dict(header={"resultCode": "00"}, body=roster)),
+                *[(200, None, dict(header={"resultCode": "99"}))] * 6,
+            ])
+            with patch.object(tago, "MAX_REQUESTS", cap), self.assertRaisesRegex(tago.ProviderError, expected):
+                tago.collect("gumi", client)
+            self.assertEqual((client.requests, client.retries), (7, 5))
+
+    def test_recovery_rejects_changed_total_and_checks_later_pages(self):
+        rows = [dict(nodeid="GMB1", nodenm="역", nodeord=n) for n in range(1, 602)]
+        buffer = tago.PageBuffer()
+        fetch = Mock(side_effect=[response(rows[:300], 601), tago.ProviderError("TAGO99")])
+        with self.assertRaisesRegex(tago.ProviderError, "TAGO99"):
+            tago.pages(fetch, tago.STOPS, buffer=buffer)
+        with self.assertRaisesRegex(tago.ProviderError, "InvalidPage"):
+            tago.pages(Mock(return_value=response(rows[300:600], 600, 2)), tago.STOPS,
+                       buffer=buffer, deferred=True)
+        fetch = Mock(side_effect=[response(rows[300:600], 601, 2), response(rows[600:], 601, 3)])
+        self.assertEqual(tago.pages(fetch, tago.STOPS, buffer=buffer, deferred=True), rows)
+        self.assertEqual([call.kwargs["pageNo"] for call in fetch.call_args_list], [2, 3])
+        self.assertNotIn("deferred", fetch.call_args.kwargs)
+
+    def test_progress_and_multiple_deferred_routes_do_not_hide_permanent_failure(self):
+        client = tago.Client("test", sleep=Mock())
+        report = Mock()
+        attempted = []
+
+        def send(endpoint, params):
+            if endpoint == tago.ROUTES:
+                body = response([dict(routeid=f"GMB{i}", routeno=str(i)) for i in range(1, 52)])
+            else:
+                index = client.route_index
+                attempted.append(index)
+                if index == 1 or (index == 2 and attempted.count(2) <= 6):
+                    return 200, None, dict(header={"resultCode": "99"})
+                body = response([dict(nodeid="GMB1", nodenm="역", nodeord=1)])
+            return 200, None, dict(header={"resultCode": "00"}, body=body)
+
+        client.send = send
+        with self.assertRaisesRegex(tago.ProviderError, "TAGO99"):
+            tago.collect("gumi", client, report=report)
+        self.assertEqual(attempted, [1] * 6 + [2] * 6 + list(range(3, 52)) + [1, 2])
+        self.assertEqual((client.completed_routes, client.route_count, client.route_index), (50, 51, 1))
+        report.assert_any_call("gumi progress=50/51 collected=48 deferred=2")
+        report.assert_any_call("gumi unresolved route_index=1 page=1 (TAGO99)")
+        report.assert_any_call("gumi deferred=2 recovered=1 unresolved=1")
+
     def test_sample_validates_route_and_stops_in_two_requests(self):
         client = tago.Client("test", sleep=Mock(), max_retries=2)
         roster = dict(response([dict(routeid="GMB1", routeno="1")]), numOfRows=1)

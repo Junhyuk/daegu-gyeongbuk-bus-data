@@ -94,10 +94,14 @@ def prepare(folder, key, previous, epoch, *, scheduled=False):
                 report(f"{city} skipped after shared transport failure")
                 continue
             report(f"{city} collecting")
+            started = time.monotonic()
             before, retried = client.requests, client.retries
             stage = "upstream" if city == "pohang" else "provider"
             try:
-                data = import_pohang(epoch, wait=scheduled) if city == "pohang" else collect(city, client)
+                if city == "pohang":
+                    data = import_pohang(epoch, wait=scheduled)
+                else:
+                    data = collect(city, client, report=report)
                 stage = "snapshot"
                 path = folder / f"{city}.sqlite"
                 entry = write_snapshot(folder, city, data, epoch)
@@ -118,6 +122,12 @@ def prepare(folder, key, previous, epoch, *, scheduled=False):
                 stopped = category in STOP_ERRORS
             finally:
                 report(f"{city} requests={client.requests - before} retries={client.retries - retried}")
+                missing = "unknown"
+                if stage == "snapshot":
+                    missing = 0
+                elif city != "pohang" and client.route_count is not None:
+                    missing = client.route_count - client.completed_routes
+                report(f"{city} elapsed_seconds={time.monotonic() - started:.1f} missing_routes={missing}")
         report(f"Requests {client.requests}, retries {client.retries}")
     if failed and not previous:
         report("Incomplete collection: " + ", ".join(failed))

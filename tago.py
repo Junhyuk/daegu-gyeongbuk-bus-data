@@ -52,6 +52,8 @@ class Client:
         self.stage = "initial"
         self.page = 0
         self.route_index = 0
+        self.route_count = None
+        self.completed_routes = 0
         self.connection = None
 
     def close(self):
@@ -81,9 +83,20 @@ class Client:
             raise ProviderError("PortalRejected")
         return 200, None, obj.get("response")
 
-    def __call__(self, endpoint, **params):
+    def _charge_retry(self, reason):
+        if self.requests >= MAX_REQUESTS:
+            raise ProviderError("BudgetExceeded")
+        used = self.retries_by_city.get(self.city_code, 0)
+        if used >= self.max_retries:
+            raise ProviderError(reason)
+        self.retries_by_city[self.city_code] = used + 1
+        self.retries += 1
+
+    def __call__(self, endpoint, *, deferred=False, **params):
         self.stage = "roster" if endpoint == ROUTES else "stops"
         self.page = params.get("pageNo", 1)
+        if deferred:
+            self._charge_retry("TAGO99")
         attempt = 0
         while True:
             if self.requests >= MAX_REQUESTS:
@@ -127,13 +140,9 @@ class Client:
                     else:
                         raise ProviderError("TAGORejected")
             self.close()
-            used = self.retries_by_city.get(self.city_code, 0)
-            if attempt >= len(waits) or used >= self.max_retries:
+            if deferred or attempt >= len(waits):
                 raise ProviderError(reason)
-            if self.requests >= MAX_REQUESTS:
-                raise ProviderError("BudgetExceeded")
-            self.retries_by_city[self.city_code] = used + 1
-            self.retries += 1
+            self._charge_retry(reason)
             self.ready = self.clock() + waits[attempt]
             attempt += 1
 
@@ -163,21 +172,34 @@ def items(body):
     raise ProviderError("InvalidItems")
 
 
-def pages(fetch, endpoint, **params):
-    result, total = [], None
-    for n in range(1, MAX_PAGES + 1):
-        body = fetch(endpoint, pageNo=n, numOfRows=PAGE_SIZE, **params)
+class PageBuffer:
+    """Only fully validated pages may survive a deferred stop request."""
+
+    def __init__(self):
+        self.rows = []
+        self.total = None
+
+
+def pages(fetch, endpoint, *, buffer=None, deferred=False, **params):
+    buffer = buffer if buffer is not None else PageBuffer()
+    result = buffer.rows
+    first = len(result) // PAGE_SIZE + 1
+    for n in range(first, MAX_PAGES + 1):
+        if deferred and n == first:
+            body = fetch(endpoint, pageNo=n, numOfRows=PAGE_SIZE, deferred=True, **params)
+        else:
+            body = fetch(endpoint, pageNo=n, numOfRows=PAGE_SIZE, **params)
         count = integer(body, "totalCount")
         if (integer(body, "pageNo") != n or integer(body, "numOfRows") != PAGE_SIZE
-                or not 0 <= count <= PAGE_SIZE * MAX_PAGES or total not in (None, count)
+                or not 0 <= count <= PAGE_SIZE * MAX_PAGES or buffer.total not in (None, count)
                 or (endpoint == ROUTES and count == 0)):
             raise ProviderError("InvalidPage")
-        total = count
         chunk = items(body)
-        if len(chunk) != min(PAGE_SIZE, total - len(result)):
+        if len(chunk) != min(PAGE_SIZE, count - len(result)):
             raise ProviderError("IncompletePage")
+        buffer.total = count
         result.extend(chunk)
-        if len(result) == total:
+        if len(result) == count:
             return result
     raise ProviderError("PageLimit")
 
@@ -236,27 +258,70 @@ def stops(rid, rows):
     return sorted(result, key=lambda stop: stop.sequence)
 
 
-def assemble(city, rows, fetch_stops):
+def checked_roster(city, rows):
     roster = [route(row) for row in rows]
     if len({r.id for r in roster}) != len(roster):
         raise ProviderError("DuplicateRoute")
     if any(not r.id.startswith(CITIES[city][1]) for r in roster):
         raise ProviderError("WrongCity")
+    return roster
+
+
+def assemble(city, rows, fetch_stops):
+    roster = checked_roster(city, rows)
     occurrences = {r.id: stops(r.id, fetch_stops(r.id)) for r in roster}
     return with_stops(city, roster, occurrences)
 
 
-def collect(city, client):
+def collect(city, client, *, report=None):
     if city == "pohang":
         raise ProviderError("UsePohangRelease")
     client.city_code = CITIES[city][0]
     client.route_index = 0
+    client.route_count = None
+    client.completed_routes = 0
+    roster = checked_roster(city, pages(client, ROUTES))
+    client.route_count = len(roster)
+    occurrences, pending = {}, []
 
-    def fetch_stops(rid):
-        client.route_index += 1
-        return pages(client, STOPS, routeId=rid)
+    def read_route(index, buffer, *, deferred=False):
+        client.route_index = index
+        rid = roster[index - 1].id
+        rows = pages(client, STOPS, buffer=buffer, deferred=deferred, routeId=rid)
+        occurrences[rid] = stops(rid, rows)
+        client.completed_routes += 1
 
-    return assemble(city, pages(client, ROUTES), fetch_stops)
+    for index in range(1, len(roster) + 1):
+        buffer = PageBuffer()
+        try:
+            read_route(index, buffer)
+        except ProviderError as exc:
+            if str(exc) != "TAGO99":
+                raise
+            pending.append((index, buffer))
+            if report:
+                report(f"{city} deferred route_index={index} page={client.page} (TAGO99)")
+        if report and (index % 50 == 0 or index == len(roster)):
+            report(f"{city} progress={index}/{len(roster)} collected={len(occurrences)} deferred={len(pending)}")
+
+    # One final pass. Do not let a failed route suppress another route's recovery.
+    failed = []
+    for index, buffer in pending:
+        try:
+            read_route(index, buffer, deferred=True)
+        except ProviderError as exc:
+            if str(exc) != "TAGO99":
+                raise
+            failed.append((index, client.page))
+            if report:
+                report(f"{city} unresolved route_index={index} page={client.page} (TAGO99)")
+    if report and pending:
+        report(f"{city} deferred={len(pending)} recovered={len(pending) - len(failed)} "
+               f"unresolved={len(failed)}")
+    if failed:
+        client.route_index, client.page = failed[0]
+        raise ProviderError("TAGO99")
+    return with_stops(city, roster, occurrences)
 
 
 def probe(city, client):

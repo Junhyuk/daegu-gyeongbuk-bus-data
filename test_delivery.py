@@ -137,7 +137,7 @@ class ReleaseTests(unittest.TestCase):
         roster = dict(pageNo=1, numOfRows=300, totalCount=1,
                       items=dict(item=[dict(routeid="DGB-private", routeno="1")]))
         responses = [(200, None, dict(header={"resultCode": "00"}, body=roster))]
-        responses += [(200, None, dict(header={"resultCode": "99"}))] * 6
+        responses += [(200, None, dict(header={"resultCode": "99"}))] * 7
         responses += [(403, None, None)]
         client = delivery.Client("private-key", sleep=lambda _: None)
         with patch.object(delivery, "Client", return_value=client), patch.object(
@@ -148,7 +148,27 @@ class ReleaseTests(unittest.TestCase):
         logs = [call.args[0] for call in delivery.report.call_args_list]
         self.assertIn("daegu failed (TAGO99)", logs)
         self.assertIn("daegu stage=stops route_index=1 page=1", logs)
-        self.assertIn("daegu requests=7 retries=5", logs)
+        self.assertIn("daegu requests=8 retries=6", logs)
+        self.assertTrue(any("daegu elapsed_seconds=" in line and "missing_routes=1" in line for line in logs))
         self.assertIn("gumi failed (HTTPRejected)", logs)
         self.assertNotIn("private", " ".join(logs))
         self.assertFalse((self.candidate / "latest.json").exists())
+
+    def test_unresolved_city_keeps_prior_tag_and_verification_time(self):
+        previous = self.entries.copy()
+        previous["gumi"] = dict(previous["gumi"], verified_at=delivery.slot(self.epoch) - 1)
+        for city in previous.keys() - {"gumi"}:
+            previous[city] = dict(previous[city], verified_at=self.epoch)
+        roster = dict(pageNo=1, numOfRows=300, totalCount=1,
+                      items=dict(item=[dict(routeid="GMB1", routeno="1")]))
+        responses = [(200, None, dict(header={"resultCode": "00"}, body=roster))]
+        responses += [(200, None, dict(header={"resultCode": "99"}))] * 7
+        client = delivery.Client("test", sleep=lambda _: None)
+        with patch.object(delivery, "Client", return_value=client), patch.object(
+                client, "send", side_effect=responses):
+            failures = delivery.prepare(self.candidate, "test", previous, self.epoch, scheduled=True)
+        self.assertEqual(failures, ["gumi"])
+        self.assertFalse((self.candidate / "gumi.sqlite").exists())
+        result, history, _ = delivery.validate_candidate(self.candidate, previous)
+        self.assertEqual(result, previous)
+        self.assertEqual(history, {})
