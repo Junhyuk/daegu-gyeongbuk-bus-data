@@ -36,7 +36,7 @@ jobs:
   smoke:
     needs: verify
     if: inputs.mode == 'smoke' || inputs.mode == 'probe' || inputs.mode == 'sample'
-    runs-on: macos-15
+    runs-on: ubuntu-24.04
     timeout-minutes: 150
     permissions:
       contents: read
@@ -56,7 +56,7 @@ jobs:
   publish:
     needs: verify
     if: github.event_name == 'schedule' || inputs.mode == 'publish' || inputs.mode == 'adopt'
-    runs-on: ${{ inputs.mode == 'adopt' && 'ubuntu-24.04' || 'macos-15' }}
+    runs-on: ubuntu-24.04
     timeout-minutes: 180
     permissions:
       contents: write
