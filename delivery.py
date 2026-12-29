@@ -273,7 +273,14 @@ def publish(mode, previous, folder):
         if history and adoption is None:
             release(folder, version, history, entries, commit.decode("ascii"))
         commit_pointer(entries, history, version)
-    return bool(failed) or (folder / "incomplete").exists()
+    marker = folder / "incomplete"
+    if marker.exists():
+        # Report only known city identifiers, even for an old or malformed marker.
+        missing = sorted(set(marker.read_text(encoding="utf-8").split()) & CITIES.keys())
+        report("Collection incomplete, kept previous catalogs: " + (", ".join(missing) or "unknown"))
+    if failed:
+        report("Validation failed, kept previous catalogs: " + ", ".join(failed))
+    return bool(failed) or marker.exists()
 
 
 def probe_all(key, *, include_stops=False):
@@ -315,7 +322,7 @@ def main():
                          int(time.time()), scheduled=scheduled)
         # Preserve valid cities on a partial run. Signal failure after pointer commit.
         if failed:
-            (args.folder / "incomplete").touch()
+            (args.folder / "incomplete").write_text("\n".join(failed) + "\n", encoding="utf-8")
         return 0
     if args.mode == "adopt":
         args.folder.mkdir(parents=True)

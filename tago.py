@@ -2,6 +2,7 @@
 
 import json
 import re
+import socket
 import ssl
 import time
 from datetime import timezone
@@ -19,6 +20,8 @@ MAX_PAGES = 20
 MAX_RETRIES_PER_CITY = 64
 TRANSIENT_WAITS = (2, 8, 25, 60)
 TAGO99_WAITS = (1, 2, 5, 15, 60)
+DEFER_STOP = {"TAGO99", "HTTPUnavailable", "Network", "DNS",
+              "TimeoutRequest", "TimeoutHeaders", "TimeoutBody"}
 
 
 class ProviderError(Exception):
@@ -67,9 +70,11 @@ class Client:
         query = urlencode(dict(params, cityCode=self.city_code, _type="json", serviceKey=self.key))
         path = "/1613000/BusRouteInfoInqireService/" + endpoint + "?" + query
         self.connection.request("GET", path, headers={"Accept": "application/json"})
+        self.timeout_stage = "TimeoutHeaders"
         with self.connection.getresponse() as response:
             if response.status != 200:
                 return response.status, response.getheader("Retry-After"), None
+            self.timeout_stage = "TimeoutBody"
             payload = response.read(8_000_001)
         if len(payload) > 8_000_000:
             raise ProviderError("Oversize")
@@ -83,20 +88,22 @@ class Client:
             raise ProviderError("PortalRejected")
         return 200, None, obj.get("response")
 
+    def retries_left(self):
+        return self.max_retries - self.retries_by_city.get(self.city_code, 0)
+
     def _charge_retry(self, reason):
         if self.requests >= MAX_REQUESTS:
             raise ProviderError("BudgetExceeded")
-        used = self.retries_by_city.get(self.city_code, 0)
-        if used >= self.max_retries:
+        if self.retries_left() <= 0:
             raise ProviderError(reason)
-        self.retries_by_city[self.city_code] = used + 1
+        self.retries_by_city[self.city_code] = self.retries_by_city.get(self.city_code, 0) + 1
         self.retries += 1
 
-    def __call__(self, endpoint, *, deferred=False, **params):
+    def __call__(self, endpoint, *, deferred=None, **params):
         self.stage = "roster" if endpoint == ROUTES else "stops"
         self.page = params.get("pageNo", 1)
         if deferred:
-            self._charge_retry("TAGO99")
+            self._charge_retry(deferred if deferred in DEFER_STOP else "TAGO99")
         attempt = 0
         while True:
             if self.requests >= MAX_REQUESTS:
@@ -104,10 +111,15 @@ class Client:
             self.sleep(max(0, self.ready - self.clock()))
             self.ready = self.clock() + 0.5
             self.requests += 1
+            self.timeout_stage = "TimeoutRequest"
             try:
                 status, retry, response = self.send(endpoint, params)
             except ssl.SSLError:
                 raise ProviderError("TLS") from None
+            except TimeoutError:
+                reason, waits = self.timeout_stage, TRANSIENT_WAITS
+            except socket.gaierror:
+                reason, waits = "DNS", TRANSIENT_WAITS
             except (OSError, HTTPException):
                 reason, waits = "Network", TRANSIENT_WAITS
             else:
@@ -180,13 +192,13 @@ class PageBuffer:
         self.total = None
 
 
-def pages(fetch, endpoint, *, buffer=None, deferred=False, **params):
+def pages(fetch, endpoint, *, buffer=None, deferred=None, **params):
     buffer = buffer if buffer is not None else PageBuffer()
     result = buffer.rows
     first = len(result) // PAGE_SIZE + 1
     for n in range(first, MAX_PAGES + 1):
         if deferred and n == first:
-            body = fetch(endpoint, pageNo=n, numOfRows=PAGE_SIZE, deferred=True, **params)
+            body = fetch(endpoint, pageNo=n, numOfRows=PAGE_SIZE, deferred=deferred, **params)
         else:
             body = fetch(endpoint, pageNo=n, numOfRows=PAGE_SIZE, **params)
         count = integer(body, "totalCount")
@@ -284,7 +296,7 @@ def collect(city, client, *, report=None):
     client.route_count = len(roster)
     occurrences, pending = {}, []
 
-    def read_route(index, buffer, *, deferred=False):
+    def read_route(index, buffer, *, deferred=None):
         client.route_index = index
         rid = roster[index - 1].id
         rows = pages(client, STOPS, buffer=buffer, deferred=deferred, routeId=rid)
@@ -296,31 +308,32 @@ def collect(city, client, *, report=None):
         try:
             read_route(index, buffer)
         except ProviderError as exc:
-            if str(exc) != "TAGO99":
+            reason = str(exc)
+            if reason not in DEFER_STOP or client.retries_left() <= len(pending):
                 raise
-            pending.append((index, buffer))
+            pending.append((index, buffer, reason))
             if report:
-                report(f"{city} deferred route_index={index} page={client.page} (TAGO99)")
+                report(f"{city} deferred route_index={index} page={client.page} ({reason})")
         if report and (index % 50 == 0 or index == len(roster)):
             report(f"{city} progress={index}/{len(roster)} collected={len(occurrences)} deferred={len(pending)}")
 
     # One final pass. Do not let a failed route suppress another route's recovery.
     failed = []
-    for index, buffer in pending:
+    for index, buffer, reason in pending:
         try:
-            read_route(index, buffer, deferred=True)
+            read_route(index, buffer, deferred=reason)
         except ProviderError as exc:
-            if str(exc) != "TAGO99":
+            if str(exc) not in DEFER_STOP:
                 raise
-            failed.append((index, client.page))
+            failed.append((index, client.page, str(exc)))
             if report:
-                report(f"{city} unresolved route_index={index} page={client.page} (TAGO99)")
+                report(f"{city} unresolved route_index={index} page={client.page} ({exc})")
     if report and pending:
         report(f"{city} deferred={len(pending)} recovered={len(pending) - len(failed)} "
                f"unresolved={len(failed)}")
     if failed:
-        client.route_index, client.page = failed[0]
-        raise ProviderError("TAGO99")
+        client.route_index, client.page, reason = failed[0]
+        raise ProviderError(reason)
     return with_stops(city, roster, occurrences)
 
 

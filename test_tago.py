@@ -10,6 +10,84 @@ def response(items, count=None, page=1):
 
 
 class TransportTests(unittest.TestCase):
+    def test_gimcheon_recovers_312_after_reading_the_remaining_227_routes(self):
+        client = tago.Client("test", sleep=lambda _: None)
+        roster = [dict(routeid=f"GCB{i}", routeno=str(i)) for i in range(1, 540)]
+        visits, logs = [], []
+
+        def send(endpoint, params):
+            if endpoint == tago.ROUTES:
+                page = params["pageNo"]
+                body = response(roster[300 * (page - 1):300 * page], 539, page)
+            else:
+                rid = params["routeId"]
+                visits.append(rid)
+                if rid == "GCB312" and "GCB539" not in visits:
+                    raise TimeoutError("private request URL")
+                body = response([dict(nodeid="GCB10", nodenm="김천역", nodeord=1, routeid=rid)])
+            return 200, None, dict(header={"resultCode": "00"}, body=body)
+
+        client.send = send
+        data = tago.collect("gimcheon", client, report=logs.append)
+        self.assertEqual(len(data.occurrences), 539)
+        self.assertEqual(len(data.occurrences["GCB312"]), 1)
+        self.assertEqual(visits[311:317], ["GCB312"] * 5 + ["GCB313"])
+        self.assertEqual(visits[-2:], ["GCB539", "GCB312"])
+        self.assertEqual((client.requests, client.retries, client.completed_routes), (546, 5, 539))
+        self.assertIn("gimcheon deferred=1 recovered=1 unresolved=0", logs)
+        self.assertNotIn("private", " ".join(logs))
+
+    def test_transient_stop_outage_preserves_previous_page_and_original_error(self):
+        def ok(body):
+            return 200, None, dict(header={"resultCode": "00"}, body=body)
+
+        roster = ok(response([dict(routeid="GMB1", routeno="1"), dict(routeid="GMB2", routeno="2")]))
+        rows = [dict(nodeid="GMB1", nodenm="역", nodeord=n) for n in range(1, 302)]
+        for failure, reason in [(OSError("private"), "Network"), ((503, None, None), "HTTPUnavailable")]:
+            with self.subTest(reason=reason):
+                client = tago.Client("test", sleep=lambda _: None)
+                client.send = Mock(side_effect=[roster, ok(response(rows[:300], 301)),
+                    *[failure] * 5, ok(response(rows[:1])), failure])
+                with self.assertRaisesRegex(tago.ProviderError, "^" + reason + "$"):
+                    tago.collect("gumi", client)
+                self.assertEqual((client.completed_routes, client.route_index, client.page), (1, 1, 2))
+                self.assertEqual((client.requests, client.retries), (9, 5))
+
+    def test_exhausted_network_budget_cannot_be_relabelled_or_spent_again(self):
+        client = tago.Client("test", max_retries=4, sleep=lambda _: None)
+        roster = response([dict(routeid="GMB1", routeno="1"), dict(routeid="GMB2", routeno="2")])
+        client.send = Mock(side_effect=[(200, None, dict(header={"resultCode": "00"}, body=roster)),
+                                        *[OSError("private")] * 5])
+        with self.assertRaisesRegex(tago.ProviderError, "^Network$"):
+            tago.collect("gumi", client)
+        self.assertEqual((client.requests, client.retries), (6, 4))
+
+    def test_quota_and_invalid_stops_are_never_deferred(self):
+        roster = response([dict(routeid="GMB1", routeno="1"), dict(routeid="GMB2", routeno="2")])
+        for error, reason in [((429, "120", None), "RateLimit"),
+                              ((403, None, None), "HTTPRejected"),
+                              ((200, None, dict(header={"resultCode": "00"}, body=response([{}]))),
+                               "InvalidStop")]:
+            client = tago.Client("test", sleep=lambda _: None)
+            client.send = Mock(side_effect=[
+                (200, None, dict(header={"resultCode": "00"}, body=roster)), error])
+            with self.subTest(reason=reason), self.assertRaisesRegex(tago.ProviderError, "^" + reason + "$"):
+                tago.collect("gumi", client)
+            self.assertEqual(client.requests, 2)
+
+    @patch("tago.HTTPSConnection")
+    def test_stop_timeouts_disclose_stage_only(self, connection):
+        for phase in ("Request", "Headers", "Body"):
+            connection.reset_mock(return_value=True)
+            conn = connection.return_value
+            resp = conn.getresponse.return_value.__enter__.return_value
+            resp.status = 200
+            method = {"Request": conn.request, "Headers": conn.getresponse, "Body": resp.read}[phase]
+            method.side_effect = TimeoutError("private")
+            client = tago.Client("test", max_retries=0)
+            with self.subTest(phase=phase), self.assertRaisesRegex(tago.ProviderError, "^Timeout" + phase + "$"):
+                client(tago.STOPS, routeId="GCB1", pageNo=1)
+
     def test_deferred_stop_page_preserves_earlier_pages_and_other_routes(self):
         client = tago.Client("test", sleep=Mock())
         roster = [dict(routeid=f"GMB{i}", routeno=str(i)) for i in (1, 2)]

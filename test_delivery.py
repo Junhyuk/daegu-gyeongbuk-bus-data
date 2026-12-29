@@ -125,6 +125,15 @@ class ReleaseTests(unittest.TestCase):
                 delivery.publish("adopt", {}, self.candidate)
             run.assert_not_called()
 
+    def test_partial_publication_names_the_missing_city_and_still_fails(self):
+        self.candidate.mkdir()
+        (self.candidate / "incomplete").write_text("gimcheon\n")
+        with (patch.object(delivery, "authorized", return_value=True),
+              patch.object(delivery, "run", return_value=b"main"),
+              patch.object(delivery, "validate_candidate", return_value=(self.entries, {}, []))):
+            self.assertTrue(delivery.publish("publish", self.entries, self.candidate))
+        self.assertTrue(any("gimcheon" in call.args[0] for call in delivery.report.call_args_list))
+
     def test_initial_rollout_stops_on_quota_and_cannot_publish(self):
         with patch.object(delivery, "import_pohang", return_value=fixture("pohang")), patch.object(
                 delivery, "collect", side_effect=delivery.ProviderError("DailyLimit")) as collect:
