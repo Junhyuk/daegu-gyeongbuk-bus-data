@@ -12,21 +12,21 @@
       "size_bytes": 1937408,
       "stop_count": 2355,
       "tag": "v20261225-154501",
-      "verified_at": 1798213501
+      "verified_at": 1798555412
     },
     "daegu": {
       "catalog_kind": "full",
-      "changed_at": 1798213501,
+      "changed_at": 1798555412,
       "city_code": "22",
-      "content_sha256": "7636edfe7e0eebb1333ab1827a350ed7ec737553edbfbb148659272024e2b458",
+      "content_sha256": "5a2cc969eedf9e7fa3fddafc9ae26238d93ab3ee11484ddd21578552ee057296",
       "namespace": "tago",
       "occurrence_count": 20166,
       "route_count": 231,
-      "sha256": "7735d3f31a889dbc23efdfd13716c1ccb41cfe24b0f388afc0b56525c988491d",
+      "sha256": "2ec0a70aac3ab7fc42338b6243619930c2cb5780f40eedd840094bd1e36b3f45",
       "size_bytes": 2338816,
       "stop_count": 5918,
-      "tag": "v20261225-154501",
-      "verified_at": 1798213501
+      "tag": "v20261229-144332",
+      "verified_at": 1798555412
     },
     "gimcheon": {
       "catalog_kind": "full",
@@ -54,7 +54,7 @@
       "size_bytes": 1343488,
       "stop_count": 2193,
       "tag": "v20261225-154501",
-      "verified_at": 1798213501
+      "verified_at": 1798555412
     },
     "gyeongju": {
       "catalog_kind": "full",
@@ -68,7 +68,7 @@
       "size_bytes": 1679360,
       "stop_count": 1968,
       "tag": "v20261225-154501",
-      "verified_at": 1798213501
+      "verified_at": 1798555412
     },
     "gyeongsan": {
       "catalog_kind": "full",
@@ -82,7 +82,7 @@
       "size_bytes": 2375680,
       "stop_count": 4633,
       "tag": "v20261225-154501",
-      "verified_at": 1798213501
+      "verified_at": 1798555412
     },
     "pohang": {
       "catalog_kind": "full",
@@ -96,7 +96,7 @@
       "size_bytes": 1011712,
       "stop_count": 2055,
       "tag": "v20261225-154501",
-      "verified_at": 1798213501
+      "verified_at": 1798555412
     },
     "yeongcheon": {
       "catalog_kind": "full",
@@ -110,7 +110,7 @@
       "size_bytes": 1449984,
       "stop_count": 2202,
       "tag": "v20261225-154501",
-      "verified_at": 1798213501
+      "verified_at": 1798555412
     },
     "yeongju": {
       "catalog_kind": "full",
@@ -124,7 +124,7 @@
       "size_bytes": 544768,
       "stop_count": 980,
       "tag": "v20261225-154501",
-      "verified_at": 1798213501
+      "verified_at": 1798555412
     }
   },
   "schema_version": 2

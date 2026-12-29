@@ -1,0 +1,23 @@
+{
+  "daegu": {
+    "occurrences": {
+      "added": [],
+      "modified": [],
+      "removed": []
+    },
+    "previous_tag": "v20261225-154501",
+    "routes": {
+      "added": [],
+      "modified": [
+        "DGB4040003002",
+        "DGB4040003003"
+      ],
+      "removed": []
+    },
+    "stops": {
+      "added": [],
+      "modified": [],
+      "removed": []
+    }
+  }
+}
