@@ -20,6 +20,7 @@ MAX_PAGES = 20
 MAX_RETRIES_PER_CITY = 64
 TRANSIENT_WAITS = (2, 8, 25, 60)
 TAGO99_WAITS = (1, 2, 5, 15, 60)
+RECOVERY_WAITS = (0, 15, 60, 150)
 DEFER_STOP = {"TAGO99", "HTTPUnavailable", "Network", "DNS",
               "TimeoutRequest", "TimeoutHeaders", "TimeoutBody"}
 
@@ -317,22 +318,31 @@ def collect(city, client, *, report=None):
         if report and (index % 50 == 0 or index == len(roster)):
             report(f"{city} progress={index}/{len(roster)} collected={len(occurrences)} deferred={len(pending)}")
 
-    # One final pass. Do not let a failed route suppress another route's recovery.
-    failed = []
-    for index, buffer, reason in pending:
-        try:
-            read_route(index, buffer, deferred=reason)
-        except ProviderError as exc:
-            if str(exc) not in DEFER_STOP:
-                raise
-            failed.append((index, client.page, str(exc)))
-            if report:
-                report(f"{city} unresolved route_index={index} page={client.page} ({exc})")
-    if report and pending:
-        report(f"{city} deferred={len(pending)} recovered={len(pending) - len(failed)} "
-               f"unresolved={len(failed)}")
-    if failed:
-        client.route_index, client.page, reason = failed[0]
+    # Round-robin so a persistent outage on one route cannot monopolize retries.
+    deferred_count = len(pending)
+    for delay in RECOVERY_WAITS:
+        if not pending or client.retries_left() <= 0:
+            break
+        if delay:
+            client.close()
+            client.ready = max(client.ready, client.clock() + delay)
+        batch, pending = pending, []
+        for index, buffer, reason in batch:
+            try:
+                read_route(index, buffer, deferred=reason)
+            except ProviderError as exc:
+                if str(exc) not in DEFER_STOP:
+                    raise
+                pending.append((index, buffer, str(exc)))
+    if report and deferred_count:
+        for index, buffer, reason in pending:
+            page = len(buffer.rows) // PAGE_SIZE + 1
+            report(f"{city} unresolved route_index={index} page={page} ({reason})")
+        report(f"{city} deferred={deferred_count} recovered={deferred_count - len(pending)} "
+               f"unresolved={len(pending)}")
+    if pending:
+        client.route_index, buffer, reason = pending[0]
+        client.page = len(buffer.rows) // PAGE_SIZE + 1
         raise ProviderError(reason)
     return with_stops(city, roster, occurrences)
 

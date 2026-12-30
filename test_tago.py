@@ -10,6 +10,46 @@ def response(items, count=None, page=1):
 
 
 class TransportTests(unittest.TestCase):
+    def test_yeongcheon_deferred_network_then_tago99_recovers_only_missing_page(self):
+        delays, events, attempts = [], [], []
+        client = tago.Client("test", clock=lambda: 0, sleep=delays.append)
+
+        def send(endpoint, params):
+            if endpoint == tago.ROUTES:
+                body = response([dict(routeid=f"YCB{i}", routeno=str(i)) for i in range(1, 174)])
+            else:
+                rid = params["routeId"]
+                attempts.append(rid)
+                if rid == "YCB153":
+                    n = attempts.count(rid)
+                    if n <= 5:
+                        raise ConnectionResetError("private URL")
+                    if n <= 8:
+                        return 200, None, dict(header={"resultCode": "99"})
+                body = response([dict(nodeid="YCB1", nodeord=1, nodenm="역")])
+            return 200, None, dict(header={"resultCode": "00"}, body=body)
+
+        client.send = send
+        result = tago.collect("yeongcheon", client, report=events.append)
+        self.assertEqual((len(result.routes), client.completed_routes), (173, 173))
+        self.assertEqual((client.requests, client.retries), (182, 8))
+        self.assertEqual(attempts[-5:], ["YCB173"] + ["YCB153"] * 4)
+        self.assertEqual(delays[-3:], [15, 60, 150])
+        self.assertIn("yeongcheon deferred=1 recovered=1 unresolved=0", events)
+        self.assertNotIn("private", " ".join(events))
+
+    def test_recovery_rounds_stop_at_city_limit_or_quota(self):
+        roster = response([dict(routeid="GMB1", routeno="1")])
+        for limit, final, reason in [(6, TimeoutError(), "TimeoutRequest"),
+                                     (64, (429, "10", None), "RateLimit")]:
+            client = tago.Client("test", max_retries=limit, sleep=lambda _: None)
+            client.send = Mock(side_effect=[
+                (200, None, dict(header={"resultCode": "00"}, body=roster)),
+                *[OSError("private")] * 5, TimeoutError(), final])
+            with self.subTest(reason=reason), self.assertRaisesRegex(tago.ProviderError, "^" + reason + "$"):
+                tago.collect("gumi", client)
+            self.assertEqual((client.requests, client.retries), (8, 6))
+
     def test_gimcheon_recovers_312_after_reading_the_remaining_227_routes(self):
         client = tago.Client("test", sleep=lambda _: None)
         roster = [dict(routeid=f"GCB{i}", routeno=str(i)) for i in range(1, 540)]
@@ -47,11 +87,11 @@ class TransportTests(unittest.TestCase):
             with self.subTest(reason=reason):
                 client = tago.Client("test", sleep=lambda _: None)
                 client.send = Mock(side_effect=[roster, ok(response(rows[:300], 301)),
-                    *[failure] * 5, ok(response(rows[:1])), failure])
+                    *[failure] * 5, ok(response(rows[:1])), *[failure] * 4])
                 with self.assertRaisesRegex(tago.ProviderError, "^" + reason + "$"):
                     tago.collect("gumi", client)
                 self.assertEqual((client.completed_routes, client.route_index, client.page), (1, 1, 2))
-                self.assertEqual((client.requests, client.retries), (9, 5))
+                self.assertEqual((client.requests, client.retries), (12, 8))
 
     def test_exhausted_network_budget_cannot_be_relabelled_or_spent_again(self):
         client = tago.Client("test", max_retries=4, sleep=lambda _: None)
@@ -154,7 +194,7 @@ class TransportTests(unittest.TestCase):
         client.send = send
         with self.assertRaisesRegex(tago.ProviderError, "TAGO99"):
             tago.collect("gumi", client, report=report)
-        self.assertEqual(attempted, [1] * 6 + [2] * 6 + list(range(3, 52)) + [1, 2])
+        self.assertEqual(attempted, [1] * 6 + [2] * 6 + list(range(3, 52)) + [1, 2, 1, 1, 1])
         self.assertEqual((client.completed_routes, client.route_count, client.route_index), (50, 51, 1))
         report.assert_any_call("gumi progress=50/51 collected=48 deferred=2")
         report.assert_any_call("gumi unresolved route_index=1 page=1 (TAGO99)")
