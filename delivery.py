@@ -80,13 +80,16 @@ def import_pohang(epoch, wait=False):
         return with_stops("pohang", upstream.routes, upstream.occurrences)
 
 
-def prepare(folder, key, previous, epoch, *, scheduled=False):
+def prepare(folder, key, previous, epoch, *, scheduled=False, refresh_city=None):
+    if refresh_city is not None and (scheduled or refresh_city not in CITIES or set(previous) != set(CITIES)):
+        raise ValueError("single city refresh requires an existing full release and manual run")
+    cities = (refresh_city,) if refresh_city else ("pohang", *(c for c in CITIES if c != "pohang"))
     folder.mkdir(parents=True)
     entries, failed = {}, []
     stopped = False
     with closing(Client(key)) as client:
-        for city in ("pohang", *(c for c in CITIES if c != "pohang")):
-            if previous.get(city, {}).get("verified_at", 0) >= slot(epoch):
+        for city in cities:
+            if not refresh_city and previous.get(city, {}).get("verified_at", 0) >= slot(epoch):
                 report(f"{city} already verified for this slot")
                 continue
             if stopped:
@@ -318,8 +321,10 @@ def main():
         scheduled = os.getenv("GITHUB_EVENT_NAME") == "schedule"
         if scheduled and not previous:
             raise ValueError("initial release requires manual action")
+        refresh = os.getenv("REFRESH_CITY", "pending") if args.mode == "collect" else "pending"
         failed = prepare(args.folder, key, previous if args.mode == "collect" else {},
-                         int(time.time()), scheduled=scheduled)
+                         int(time.time()), scheduled=scheduled,
+                         refresh_city=None if refresh == "pending" else refresh)
         # Preserve valid cities on a partial run. Signal failure after pointer commit.
         if failed:
             (args.folder / "incomplete").write_text("\n".join(failed) + "\n", encoding="utf-8")

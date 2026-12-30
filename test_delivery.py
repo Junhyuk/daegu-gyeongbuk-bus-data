@@ -57,6 +57,30 @@ class ReleaseTests(unittest.TestCase):
             collect.assert_not_called()
         self.assertTrue((self.candidate / "pohang.sqlite").exists())
 
+    def test_refresh_only_selected_city_even_if_already_verified(self):
+        previous = dict(self.entries)
+        previous["andong"] = dict(previous["andong"], verified_at=delivery.slot(self.epoch) - 1)
+        data = fixture("gumi", "수정")
+        with (patch.object(delivery, "collect", return_value=delivery.with_stops(
+                "gumi", data.routes, data.occurrences)),
+              patch.object(delivery, "import_pohang", side_effect=AssertionError("not requested")),
+              patch.object(delivery, "download", side_effect=self.download)):
+            self.assertEqual(delivery.prepare(self.candidate, "test-key", previous, self.epoch,
+                                              refresh_city="gumi"), [])
+            updated, history, failed = delivery.validate_candidate(self.candidate, previous)
+        self.assertEqual(failed, [])
+        self.assertEqual(set(history), {"gumi"})
+        self.assertEqual([c for c in updated if updated[c] != previous[c]], ["gumi"])
+        self.assertEqual([p.name for p in self.candidate.glob("*.sqlite")], ["gumi.sqlite"])
+
+    def test_restricted_refresh_rejects_unknown_city_schedule_or_missing_baseline(self):
+        for city, scheduled, previous in [("other", False, self.entries), ("gumi", True, self.entries),
+                                          ("gumi", False, {})]:
+            with self.subTest(city=city, scheduled=scheduled), self.assertRaises(ValueError):
+                delivery.prepare(self.candidate, "test-key", previous, self.epoch,
+                                 scheduled=scheduled, refresh_city=city)
+            self.assertFalse(self.candidate.exists())
+
     def test_upstream_stale_is_not_fresh(self):
         entry = dict(verified_at=delivery.slot(self.epoch) - 1)
         with patch.object(delivery, "get_public") as download, patch.object(
