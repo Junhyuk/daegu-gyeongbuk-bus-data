@@ -1,0 +1,25 @@
+{
+  "gumi": {
+    "occurrences": {
+      "added": [],
+      "modified": [
+        "GMB20-131",
+        "GMB2131",
+        "GMB90020",
+        "GMB수점30"
+      ],
+      "removed": []
+    },
+    "previous_tag": "v20261225-154501",
+    "routes": {
+      "added": [],
+      "modified": [],
+      "removed": []
+    },
+    "stops": {
+      "added": [],
+      "modified": [],
+      "removed": []
+    }
+  }
+}

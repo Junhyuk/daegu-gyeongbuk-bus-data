@@ -44,17 +44,17 @@
     },
     "gumi": {
       "catalog_kind": "full",
-      "changed_at": 1798213501,
+      "changed_at": 1798605863,
       "city_code": "37050",
-      "content_sha256": "87296cad4ae4a0e9b1dd943ebd860ddc2722be51da1657212af958c09f258da7",
+      "content_sha256": "11cce567aec756c986ec77cb53a1c0cdd5d50ce6879603278a72bd9997d375e3",
       "namespace": "tago",
-      "occurrence_count": 14162,
+      "occurrence_count": 14159,
       "route_count": 352,
-      "sha256": "d868ea81cc152735d86c73be77842d234e3f8010815bdeccf8bbab271916752e",
+      "sha256": "d6e9105eceabb20eddc4735d3171a627f7179a584d232d70bd4e62a0515d84c5",
       "size_bytes": 1343488,
       "stop_count": 2193,
-      "tag": "v20261225-154501",
-      "verified_at": 1798555412
+      "tag": "v20261230-044423",
+      "verified_at": 1798605863
     },
     "gyeongju": {
       "catalog_kind": "full",
