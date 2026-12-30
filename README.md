@@ -21,6 +21,12 @@
 - 포항은 [기존 정적 저장소](https://github.com/Junhyuk/pohang-bus-data)의 이번 회차 공개 파일을 검증하고 v2로 변환합니다. 기존 저장소를 수정하거나 포항 노선을 중복 호출하지 않습니다. 나머지 8개 도시는 노선 목록과 노선별 경유 전체 페이지를 순차 조회합니다. 목록의 운행 시간·간격이 없으면 빈 값으로 두고 추가 상세 조회를 생략합니다.
 - 위도와 경도는 두 순서를 검사해 위도 34.5–38, 경도 127.5–130.5 범위에서만 채택합니다. 확인할 수 없으면 두 열을 모두 NULL로 둡니다. 좌표가 없어도 경유 순서는 유지합니다.
 
+## 도시별 변경 확인
+
+[9개 도시 주간 비교표](city-changes.md)에서 이번 주에 변경된 노선 정보, 경유 목록, 정류장 수를 확인할 수 있습니다. 경유 목록은 바뀐 노선 수로 집계합니다. 상세 링크에는 추가·삭제·수정된 ID가 있습니다. 검증하지 못한 도시와 변경이 없는 도시를 구분합니다.
+
+주간 비교표는 각 도시의 이번 회차 마지막 변경본과 그 직전 배포본을 비교합니다. 데이터 발행 시 `latest.json`과 함께 갱신하고 Actions 실행 요약에도 표시합니다. 전체 이력은 [history](history/)에 보관합니다.
+
 ## 다운로드와 형식
 
 [latest.json](https://raw.githubusercontent.com/Junhyuk/daegu-gyeongbuk-bus-data/main/latest.json)의 `schema_version`은 2입니다. 초기 배포 전에는 `cities`가 비어 있습니다. 이후 `cities[slug]`에서 도시별 파일 정보를 확인합니다. 각 도시의 태그가 다를 수 있습니다.
@@ -52,7 +58,7 @@ Python 3.10 이상과 표준 라이브러리로 오프라인 검사를 실행합
 python3 -B -m unittest -v
 ```
 
-[Actions](https://github.com/Junhyuk/daegu-gyeongbuk-bus-data/actions/workflows/catalog.yml)는 매주 화요일·금요일 15시 KST에 예약됩니다. 대기열에 따라 실제 실행이 늦어질 수 있습니다. 운영 저장소의 Actions Secret `TAGO_SERVICE_KEY`에 디코딩 키를 설정합니다. 수집 단계만 이 값을 사용합니다. 키, 요청 URL, 응답 전문을 커밋하거나 로그에 남기지 않습니다. 발행에는 GitHub Actions의 Releases 작성과 main 브랜치 커밋 권한이 필요합니다.
+[Actions](https://github.com/Junhyuk/daegu-gyeongbuk-bus-data/actions/workflows/catalog.yml)는 매주 화요일 16시 37분 KST에 한 번 실행하도록 예약합니다. 포항 원본 수집은 같은 날 15시 7분에 먼저 예약합니다. 검증 회차는 화요일 15시부터 다음 화요일 15시 직전까지입니다. 대기열에 따라 실제 실행이 늦어질 수 있습니다. 운영 저장소의 Actions Secret `TAGO_SERVICE_KEY`에 디코딩 키를 설정합니다. 수집 단계만 이 값을 사용합니다. 키, 요청 URL, 응답 전문을 커밋하거나 로그에 남기지 않습니다. 발행에는 GitHub Actions의 Releases 작성과 main 브랜치 커밋 권한이 필요합니다.
 
 | 수동 모드 | 동작 |
 |---|---|

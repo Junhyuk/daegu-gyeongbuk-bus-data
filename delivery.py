@@ -46,9 +46,9 @@ def run(*args):
 
 
 def slot(epoch):
-    """Most recent Tue/Fri at 06:00 UTC (= 15:00 Asia/Seoul)."""
+    """Weekly verification starts Tuesday at 06:00 UTC (15:00 KST)."""
     day = datetime.fromtimestamp(epoch, timezone.utc).replace(hour=6, minute=0, second=0, microsecond=0)
-    while day.weekday() not in (1, 4) or day.timestamp() > epoch:
+    while day.weekday() != 1 or day.timestamp() > epoch:
         day -= timedelta(days=1)
     return int(day.timestamp())
 
@@ -246,6 +246,42 @@ def authorized(mode):
                  or (event == "workflow_dispatch" and os.getenv("CATALOG_MODE") == mode)))
 
 
+CITY_NAMES = {"daegu": "대구", "pohang": "포항", "gumi": "구미", "gyeongsan": "경산",
+              "gyeongju": "경주", "andong": "안동", "gimcheon": "김천",
+              "yeongcheon": "영천", "yeongju": "영주"}
+
+
+def city_report(entries, epoch, root):
+    """Each city's latest published change in this slot, including earlier partial runs."""
+    start = slot(epoch)
+    kst = timezone(timedelta(hours=9))
+    day = datetime.fromtimestamp(start, kst).date()
+    lines = [f"## {day} 주간 버스 DB 변경 내역", "",
+             "각 도시의 이번 주 마지막 변경본을 직전 배포본과 비교합니다. 숫자는 추가/삭제/수정 순입니다.",
+             "경유 정보는 경유 목록이 달라진 노선 수입니다. 미확인 도시는 기존 자료를 유지합니다.", "",
+             "| 도시 | 상태 | 노선 정보 | 경유 정보 | 정류장 | 최근 검증 시작 (한국 시간) | 상세 |",
+             "|---|---|---:|---:|---:|---|---|"]
+    for city, name in CITY_NAMES.items():
+        entry = entries[city]
+        checked = datetime.fromtimestamp(entry["verified_at"], kst).strftime("%Y-%m-%d %H:%M")
+        counts, link = ["—"] * 3, "—"
+        if entry["verified_at"] < start:
+            state = "미확인"
+        elif entry["changed_at"] < start:
+            state, counts = "변경 없음", ["0/0/0"] * 3
+        elif not (root / "history" / f"{entry['tag']}.json").is_file():
+            state = "변경 이력 미확인"
+        else:
+            filename = f"history/{entry['tag']}.json"
+            delta = json.loads((root / filename).read_bytes())[city]
+            state = "변경" if delta["previous_tag"] else "최초 등록"
+            counts = ["/".join(str(len(delta[group][key])) for key in ("added", "removed", "modified"))
+                      for group in ("routes", "occurrences", "stops")]
+            link = f"[변경 ID](https://github.com/{REPO}/blob/main/{filename})"
+        lines.append("| " + " | ".join([name, state, *counts, checked, link]) + " |")
+    return "\n".join(lines) + "\n"
+
+
 def commit_pointer(entries, history, version):
     files = ["latest.json"]
     if history:
@@ -254,12 +290,16 @@ def commit_pointer(entries, history, version):
         with (ROOT / files[-1]).open("xb") as stream:
             stream.write(serialize(history))
     (ROOT / "latest.json").write_bytes(manifest(entries))
+    summary = city_report(entries, max(e["verified_at"] for e in entries.values()), ROOT)
+    (ROOT / "city-changes.md").write_text(summary, encoding="utf-8")
+    files.append("city-changes.md")
     run("git", "add", "--", *files)
     run("git", "-c", "user.name=github-actions[bot]", "-c",
         "user.email=41898282+github-actions[bot]@users.noreply.github.com",
         "commit", "--only", "-m", "Verify Daegu and Gyeongbuk catalogs " + version, "--", *files)
     run("gh", "auth", "setup-git", "--hostname", "github.com", "--force")
     run("git", "push", "origin", "HEAD:refs/heads/main")
+    report(summary)
 
 
 def publish(mode, previous, folder):
@@ -276,6 +316,8 @@ def publish(mode, previous, folder):
         if history and adoption is None:
             release(folder, version, history, entries, commit.decode("ascii"))
         commit_pointer(entries, history, version)
+    elif entries:
+        report(city_report(entries, int(time.time()), ROOT))
     marker = folder / "incomplete"
     if marker.exists():
         # Report only known city identifiers, even for an old or malformed marker.

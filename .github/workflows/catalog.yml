@@ -1,7 +1,7 @@
 name: Daegu and Gyeongbuk static catalogs
 "on":
   schedule:
-    - cron: '0 6 * * 2,5' # Tuesday and Friday at 15:00 KST
+    - cron: '37 7 * * 2' # Tuesday 16:37 KST, after Pohang
   workflow_dispatch:
     inputs:
       mode:

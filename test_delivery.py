@@ -41,11 +41,42 @@ class ReleaseTests(unittest.TestCase):
         return Path(shutil.copy(self.baseline / filename, folder / filename))
 
     def test_schedule_slot(self):
-        friday = int(datetime(2026, 12, 25, 6, tzinfo=timezone.utc).timestamp())
-        self.assertEqual(delivery.slot(friday - 1), friday - 3 * 86400)
-        self.assertEqual(delivery.slot(friday), friday)
-        self.assertEqual(delivery.slot(friday + 4 * 86400 - 1), friday)
-        self.assertEqual(delivery.slot(friday + 4 * 86400), friday + 4 * 86400)
+        tuesday = int(datetime(2026, 12, 29, 6, tzinfo=timezone.utc).timestamp())
+        self.assertEqual(delivery.slot(tuesday - 1), tuesday - 7 * 86400)
+        self.assertEqual(delivery.slot(tuesday), tuesday)
+        self.assertEqual(delivery.slot(tuesday + 3 * 86400), tuesday)
+        self.assertEqual(delivery.slot(tuesday + 7 * 86400 - 1), tuesday)
+        self.assertEqual(delivery.slot(tuesday + 7 * 86400), tuesday + 7 * 86400)
+
+    def test_weekly_report_keeps_changes_across_partial_runs(self):
+        start = int(datetime(2026, 12, 29, 6, tzinfo=timezone.utc).timestamp())
+        entries = {c: dict(e, verified_at=start, changed_at=start-604800, tag=tag(start-604800))
+                   for c, e in self.entries.items()}
+        entries["gimcheon"]["verified_at"] = start - 1
+        entries["gumi"].update(verified_at=start+500, changed_at=start+500, tag=tag(start+500))
+        history = {"gumi": delivery.changes(fixture("gumi"), fixture("gumi", "역앞"), tag(start-604800))}
+        (self.root / "history").mkdir()
+        (self.root / "history" / (tag(start+500) + ".json")).write_text(json.dumps(history))
+        entries["daegu"]["verified_at"] = start + 86400
+        text = delivery.city_report(entries, start+86400, self.root)
+        self.assertIn("2026-12-29", text)
+        self.assertIn("| 김천 | 미확인", text)
+        self.assertIn("| 대구 | 변경 없음", text)
+        self.assertIn("| 구미 | 변경 | 0/0/0 | 0/0/1 | 0/0/1 |", text)
+        self.assertIn("history/" + tag(start+500) + ".json", text)
+        self.assertEqual(text.count("변경 없음"), 7)
+        self.assertNotIn("| 구미 | 변경 |", delivery.city_report(entries, start+604800, self.root))
+        self.assertIn("| 구미 | 변경 이력 미확인 |", delivery.city_report(entries, start+86400, self.candidate))
+
+    def test_commit_includes_report_and_its_history(self):
+        version = tag(self.epoch - 120)
+        history = {c: delivery.changes(None, fixture(c), None) for c in CITIES}
+        with patch.object(delivery, "ROOT", self.root), patch.object(delivery, "run"):
+            delivery.commit_pointer(self.entries, history, version)
+        summary = (self.root / "city-changes.md").read_text()
+        self.assertEqual(summary.count("최초 등록"), 9)
+        self.assertIn(f"history/{version}.json", summary)
+        self.assertTrue(any(call.args[0] == summary for call in delivery.report.call_args_list))
 
     def test_skip_already_verified_and_reuse_pohang(self):
         with patch.object(delivery, "collect") as collect, patch.object(delivery, "import_pohang") as legacy:
