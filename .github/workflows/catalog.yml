@@ -9,11 +9,6 @@ name: Daegu and Gyeongbuk static catalogs
         description: Verify offline, collect without writing, publish, or adopt the first release
         default: offline
         options: [offline, probe, sample, smoke, publish, adopt]
-      collection_runner:
-        type: choice
-        description: Runner for live TAGO requests
-        default: macos-15-intel
-        options: [macos-15-intel, ubuntu-24.04]
       tag:
         type: string
         description: Existing public release tag (adopt only)
@@ -41,7 +36,7 @@ jobs:
   smoke:
     needs: verify
     if: inputs.mode == 'smoke' || inputs.mode == 'probe' || inputs.mode == 'sample'
-    runs-on: ${{ inputs.collection_runner == 'ubuntu-24.04' && 'ubuntu-24.04' || 'macos-15-intel' }}
+    runs-on: ubuntu-24.04
     timeout-minutes: 150
     permissions:
       contents: read
@@ -61,7 +56,7 @@ jobs:
   publish:
     needs: verify
     if: github.event_name == 'schedule' || inputs.mode == 'publish' || inputs.mode == 'adopt'
-    runs-on: ${{ (inputs.mode == 'adopt' || inputs.collection_runner == 'ubuntu-24.04') && 'ubuntu-24.04' || 'macos-15-intel' }}
+    runs-on: ubuntu-24.04
     timeout-minutes: 180
     permissions:
       contents: write
